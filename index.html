@@ -1238,6 +1238,16 @@ function reducer(state, action) {
       break;
     }
 
+    case 'SET_FALTA_TIPO': {
+      // Converte a falta entre "regular" e "sem antecedência" (só muda o tipo; vaga e reposição não mudam)
+      const fTipo = state.faltas.find(f => f.id === action.id);
+      const semAnt = !!action.semAntecedencia;
+      if (!fTipo || !!fTipo.semAntecedencia === semAnt) { next = state; break; }
+      next = { ...state, faltas: state.faltas.map(f => f.id === fTipo.id ? { ...f, semAntecedencia: semAnt } : f) };
+      next.log = addLog(state.log, action.professor, `Converteu falta de ${fTipo.alunoNome} (${getTurmaLabel(state.turmas, fTipo.turmaId)}) — ${fmtBRFull(fTipo.datas[0])} para ${semAnt ? 'sem antecedência' : 'regular'}`, action.origem);
+      break;
+    }
+
     case 'CANCEL_FALTA': {
       const falta = state.faltas.find(f => f.id === action.id);
       if (!falta) return state;
@@ -4351,6 +4361,7 @@ function PainelVisual({ state, dispatch }) {
 
   // Modal de detalhes
   const [det, setDet] = useState(null); // { tipo: 'falta'|'reposicao'|'vaga'|'marcada', obj }
+  const [infoFalta, setInfoFalta] = useState(null); // id da falta com o "i" aberto na janelinha
 
   const BlockHeader = ({ children, sub, sKey, count }) => (
     <div
@@ -4532,15 +4543,31 @@ function PainelVisual({ state, dispatch }) {
       title = `${obj.alunoNome} — ${lbl}`;
       body = (
         <div className="space-y-2">
-          {[...obj.faltas].sort((a,b) => a.datas[0].localeCompare(b.datas[0])).map(f => {
+          {[...obj.faltas].sort((a,b) => a.datas[0].localeCompare(b.datas[0])).map(f0 => {
+            const f = state.faltas.find(x => x.id === f0.id) || f0; // versão atual (reflete a conversão na hora)
             const exp = getFaltaExpiry(f);
             const expiring = exp >= td && exp <= in7;
+            const infoAberto = infoFalta === f.id;
             return (
               <div key={f.id} className={`rounded-lg px-3 py-2 text-sm ${expiring ? 'bg-amber-50 border border-amber-200' : 'bg-gray-50'}`}>
                 <div className="font-semibold text-gray-800 flex items-center gap-2">
                   📅 {fmtBRFull(f.datas[0])}
                   {f.semAntecedencia && <span className="text-xs font-medium px-1.5 py-0.5 rounded-full bg-orange-100 text-orange-700">sem antecedência</span>}
+                  <button onClick={() => setInfoFalta(infoAberto ? null : f.id)} title="Opções da falta" aria-label="Opções da falta"
+                    className={`ml-auto shrink-0 w-5 h-5 rounded-full border text-[11px] leading-none font-serif italic flex items-center justify-center transition-colors ${infoAberto ? 'border-gray-400 text-gray-600 bg-white' : 'border-gray-300 text-gray-400 hover:text-gray-600'}`}>i</button>
                 </div>
+                {infoAberto && (
+                  <div className="mt-2 mb-1 p-2 rounded-md bg-white border border-gray-200 text-xs space-y-1.5">
+                    <div className="text-gray-600">Tipo: <strong>{f.semAntecedencia ? 'sem antecedência' : 'regular'}</strong></div>
+                    <div className="text-gray-400">{f.semAntecedencia
+                      ? 'Sem antecedência: só pode ser reposta em vaga até 2h antes da aula.'
+                      : 'Regular: pode ser reposta em qualquer vaga disponível.'}</div>
+                    <button onClick={() => dispatch({ type: 'SET_FALTA_TIPO', id: f.id, semAntecedencia: !f.semAntecedencia })}
+                      className="w-full py-1.5 rounded-md border border-gray-300 text-gray-700 font-medium hover:bg-gray-50">
+                      Converter para {f.semAntecedencia ? 'regular' : 'sem antecedência'}
+                    </button>
+                  </div>
+                )}
                 <div className="text-gray-500 mt-0.5">Expira em: {fmtBRFull(exp)}
                   {expiring && <span className="ml-1 text-amber-600 font-medium">⚠️ em breve</span>}
                 </div>
@@ -5485,7 +5512,7 @@ function ManutencaoScreen({ onSairProfessor }) {
 // Ações que geram o balão "Desfazer". Desfazer restaura o estado anterior
 // (snapshot), sem passar pelas políticas de cancelamento — é um "voltar atrás".
 const UNDOABLE_ACTIONS = new Set([
-  'ADD_FALTA','CANCEL_FALTA','ADD_REPOSICAO','CANCEL_REPOSICAO','CANCEL_REPOSICAO_SEM_CREDITO',
+  'ADD_FALTA','CANCEL_FALTA','SET_FALTA_TIPO','ADD_REPOSICAO','CANCEL_REPOSICAO','CANCEL_REPOSICAO_SEM_CREDITO',
   'ADD_AUSENCIA','DELETE_AUSENCIA','USE_AUSENCIA_CREDITO','ADD_CREDITO','DELETE_CREDITO',
   'ADD_ALUNO','REMOVE_ALUNO','RENAME_ALUNO','CHANGE_TURMA_ALUNO','ADD_TURMA','DELETE_TURMA',
   'ADD_NOTA','DELETE_NOTA','CANCEL_AULA','REVERT_AULA_CANCELADA','DELETE_LOG_ENTRY'
@@ -5494,6 +5521,7 @@ function describeAction(action) {
   switch (action.type) {
     case 'ADD_FALTA': return 'Falta registrada';
     case 'CANCEL_FALTA': return 'Falta cancelada';
+    case 'SET_FALTA_TIPO': return action.semAntecedencia ? 'Falta convertida p/ sem antecedência' : 'Falta convertida p/ regular';
     case 'ADD_REPOSICAO': return 'Reposição marcada';
     case 'CANCEL_REPOSICAO':
     case 'CANCEL_REPOSICAO_SEM_CREDITO': return 'Reposição cancelada';

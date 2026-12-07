@@ -5,6 +5,9 @@
 
 ---
 
+## 2026-12-07 (3)
+- **Converter falta entre "regular" e "sem antecedência"** pela janelinha de detalhes da falta (Painel → Lista atual → clicar no aluno): cada falta ganhou um "i" discreto que abre o tipo atual, uma explicação curta e o botão "Converter para …". Nova ação `SET_FALTA_TIPO` (só muda `semAntecedencia`; vaga e reposição não mudam), com log ("Converteu falta de X (Turma) — data para …") e Desfazer. A regra de reposição acompanha automaticamente (sem antecedência só vale em vaga até 2h antes da aula).
+
 ## 2026-12-07 (2)
 - **Cancelar falta antiga** (Faltas → Cancelar → botão discreto "antigas"): lista as faltas ativas cuja data já passou (ex.: o aluno avisou que ia faltar, mas veio). Ao cancelar, se o dia já tem Resumo congelado, o aluno sai de "Faltam" e volta para "Presentes" (`resumoSemFalta`).
 - **Falta com reposição atrelada** (antes nem aparecia para cancelar, e apagá-la deixaria a reposição apontando para uma falta inexistente) — vale para as antigas e para as próximas:
