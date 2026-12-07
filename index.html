@@ -74,12 +74,12 @@ function getFeriadoNome(data) {
 }
 
 // ==================== RECESSO DO ATELIÊ ====================
-// Julho: 12–19 | Dezembro/Janeiro: 20/dez–10/jan (anuais)
+// Julho: 12–19 | Dezembro/Janeiro: 22/dez–10/jan (anuais)
 function isRecesso(dateStr) {
   if (!dateStr) return false;
   const [, m, d] = dateStr.split('-').map(Number);
   if (m === 7  && d >= 12 && d <= 19) return true;
-  if (m === 12 && d >= 20)            return true;
+  if (m === 12 && d >= 22)            return true;
   if (m === 1  && d <= 10)            return true;
   return false;
 }

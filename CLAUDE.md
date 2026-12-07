@@ -144,7 +144,7 @@ Limpam faltas marcadas cuja reposição foi realizada **E** cujas datas já pass
 `!(f.status==='marcada' && f.reposicaoId && realizadasIds.has(f.reposicaoId) && f.datas.every(d => d < td))`.
 
 ### `isRecesso(dateStr)` — ano-agnóstico
-Recesso: **12 a 19 de julho**, **dez (≥20)** e **jan (≤10)**. Vagas em recesso são removidas; ausências em recesso têm `creditoReposicao: 0`.
+Recesso: **12 a 19 de julho**, **dez (≥22)** e **jan (≤10)**. Vagas em recesso são removidas; ausências em recesso têm `creditoReposicao: 0`.
 
 ---
 

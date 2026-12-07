@@ -5,6 +5,9 @@
 
 ---
 
+## 2026-12-07
+- **Recesso de fim de ano passa a começar em 22/12** (antes 20/12), por decisão da escola: as aulas de segunda 21/12/2026 acontecem. Mudança única em `isRecesso` (`d >= 20` → `d >= 22`); a regra é anual, então vale também para os próximos anos. Tudo que usa `isRecesso` (vagas, registro de falta, cancelar/ocultar aula, calendários, Resumo do Dia) passa a tratar 21/12 como dia de aula normal. Inalterado: férias em dezembro continuam sem crédito de reposição (regra por mês, separada).
+
 ## 2026-11-01 (2)
 - **Resumo do Dia congelado ANTES da limpeza.** Investigando o export: 52 resumos congelados (desde ago) marcavam como *presente* um aluno que faltou — 49 confirmados: a falta já tinha sido reposta (antes ou no mesmo dia), e na carga do dia seguinte a limpeza apagava a falta antes de o resumo ser montado. Novo `congelarResumos(st, td)` roda dentro do `SYNC_FROM_FIREBASE` (sobre os dados recebidos) e do `CLEANUP`, antes de apagar as faltas; `FREEZE_RESUMOS` usa o mesmo helper. Os resumos antigos não foram corrigidos (decisão do Pedro).
 - **Marcações retroativas ajustam o resumo já congelado** (`ajustarResumoCongelado` + `resumoComFalta` / `resumoComReposicao`, marca `atualizadoEm`): falta retroativa tira o aluno de "Presentes" e põe em "Faltam" (esperados −1); reposição retroativa põe em "Repondo" da turma de destino (+1 esperado se veio de outra turma). Dia ainda não congelado: nada a fazer (entra ao congelar). O Resumo do Dia mostra "Ajustado depois do fechamento do dia…".
