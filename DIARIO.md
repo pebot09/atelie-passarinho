@@ -5,6 +5,13 @@
 
 ---
 
+## 2026-12-07 (2)
+- **Cancelar falta antiga** (Faltas → Cancelar → botão discreto "antigas"): lista as faltas ativas cuja data já passou (ex.: o aluno avisou que ia faltar, mas veio). Ao cancelar, se o dia já tem Resumo congelado, o aluno sai de "Faltam" e volta para "Presentes" (`resumoSemFalta`).
+- **Falta com reposição atrelada** (antes nem aparecia para cancelar, e apagá-la deixaria a reposição apontando para uma falta inexistente) — vale para as antigas e para as próximas:
+  - o aluno tem outro direito → a reposição passa a consumi-lo (o que vence antes; falta sem antecedência só se a reposição for em <2h), com aviso antes de confirmar (`direitoSubstituto` / `descreverDireito`);
+  - não tem → aviso de reposição órfã e escolha obrigatória: manter sem falta vinculada (`semFaltaVinculada`) ou cancelar a reposição também (a vaga que ela ocupava volta). Se a reposição já aconteceu, só pode ser mantida.
+  - `CANCEL_FALTA` aceita `reposicao: 'manter'|'cancelar'` e decide o religamento no próprio reducer; log descreve o que aconteceu com a reposição. Aluno continua sem poder cancelar falta que já passou.
+
 ## 2026-12-07
 - **Recesso de fim de ano passa a começar em 22/12** (antes 20/12), por decisão da escola: as aulas de segunda 21/12/2026 acontecem. Mudança única em `isRecesso` (`d >= 20` → `d >= 22`); a regra é anual, então vale também para os próximos anos. Tudo que usa `isRecesso` (vagas, registro de falta, cancelar/ocultar aula, calendários, Resumo do Dia) passa a tratar 21/12 como dia de aula normal. Inalterado: férias em dezembro continuam sem crédito de reposição (regra por mês, separada).
 

@@ -120,6 +120,12 @@ roda `CLEANUP` + `FREEZE_RESUMOS` 1x por dia. Gravação pendente → grava ante
 - Entre aparelhos: `mesclarResumos` (ajuste mais recente vence; sem ajuste, 1º congelamento). `RESTORE_STATE`
   (Desfazer) devolve o resumo com `atualizadoEm` novo para vencer na mesclagem.
 
+### Cancelar falta com reposição atrelada (`CANCEL_FALTA`)
+Nunca deixa reposição apontando para falta inexistente. `reposicaoDaFalta` acha a reposição; `direitoSubstituto`
+(mesma regra de prioridade) → religa a reposição a outra falta/férias/crédito; sem direito → `reposicao: 'manter'`
+(vira `semFaltaVinculada`) ou `'cancelar'` (só se `reposicaoCancelavel`; devolve a vaga consumida). Falta de dia
+passado → `resumoSemFalta` no resumo congelado.
+
 ### `computeVagasExtras(...)`  →  `target = max(0, 8 - alunosEfetivos + faltasCount - totalRepos - existingFaltaVagas)`
 Se todos os alunos faltam na data, não gera vaga extra.
 
@@ -152,7 +158,7 @@ Recesso: **12 a 19 de julho**, **dez (≥22)** e **jan (≤10)**. Vagas em reces
 
 **Painel do professor** (PIN `109`, 3 abas):
 - **Turmas:** cards por turma; ao abrir, tabela por aluno (grid) com contagens ✋ faltas ativas · 🔄 reposições agendadas · 🎟️ crédito extra · 🏖️ crédito férias (ⓘ abre legenda). Nº de faltas em **vermelho** se alguma expira em ≤7 dias. Gerenciar (renomear, mover de turma — bloqueia homônimo no destino, histórico, remover). Notas da turma. Link do aluno (copiar/abrir/QR). Bloqueia nome repetido na mesma turma. Botão **🔧 modo manutenção** (fim da aba).
-- **Faltas & Reposições:** grupos Faltas (registrar — oferece escolha comum/sem antecedência para aulas de hoje e <24h; retroativas até 3 meses — / cancelar), Reposições (registrar — consome direito automático; "Escolher data / turma" mostra só as turmas com aula na data; retroativa até 3 meses / cancelar), Férias, Crédito Extra, **Cancelar Aula** (dia inteiro), **Ocultar Vagas** (antecipado: uma aula ou turma inteira; só esconde dos alunos).
+- **Faltas & Reposições:** grupos Faltas (registrar — oferece escolha comum/sem antecedência para aulas de hoje e <24h; retroativas até 3 meses — / cancelar — próximas e "antigas" (já passaram, ainda ativas); falta com reposição atrelada: a reposição passa a consumir outro direito, ou fica sem falta vinculada / é cancelada), Reposições (registrar — consome direito automático; "Escolher data / turma" mostra só as turmas com aula na data; retroativa até 3 meses / cancelar), Férias, Crédito Extra, **Cancelar Aula** (dia inteiro), **Ocultar Vagas** (antecipado: uma aula ou turma inteira; só esconde dos alunos).
 - **Painel:** Lista atual, Histórico (log; editável só por Pedro no desktop), Registro. **Resumo do Dia** (card no fim): navegável por setas/calendário; hoje/futuro ao vivo, passado lê o resumo congelado (ajustado por marcações retroativas); mostra Recesso/Feriado/aula cancelada.
 - **Toast "Desfazer"** (5s) em toda ação de dados — restaura o estado anterior (snapshot), sem passar pelas políticas de cancelamento.
 

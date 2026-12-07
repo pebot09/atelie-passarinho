@@ -392,6 +392,43 @@ function rightToActionFields(right) {
   return { creditoId: right.id, tipo: 'reposicao' };
 }
 
+// ---- Cancelar falta que já tem reposição atrelada (falta "marcada") ----
+// Reposição do próprio aluno que consome esta falta (null se a falta não tem reposição).
+function reposicaoDaFalta(state, falta) {
+  if (!falta) return null;
+  const repos = arr(state.reposicoes);
+  return repos.find(r => r.faltaId === falta.id) ||
+    (falta.reposicaoId ? repos.find(r => r.id === falta.reposicaoId && r.alunoNome === falta.alunoNome && r.turmaOrigemId === falta.turmaId) : null) ||
+    null;
+}
+// Outro direito do aluno para a reposição passar a consumir quando a falta dela é cancelada.
+// Mesma regra de quando se marca reposição: o que vence antes; falta sem antecedência só vale
+// se a aula da reposição for dentro de 2h.
+function direitoSubstituto(state, falta, repo, td) {
+  if (!falta || !repo) return null;
+  const dt = getClassDatetime(repo.turmaReposicaoId, repo.dataReposicao, state.turmas);
+  const h = dt ? (dt - Date.now()) / 3600000 : null;
+  const within2h = h !== null && h >= 0 && h <= 2;
+  const rights = reposicaoRights(state, falta.alunoNome, falta.turmaId, td).filter(r => !(r.kind === 'falta' && r.id === falta.id));
+  return pickReposicaoRight(rights, within2h);
+}
+function descreverDireito(state, right) {
+  if (!right) return '';
+  if (right.kind === 'falta') {
+    const f = arr(state.faltas).find(x => x.id === right.id);
+    return `falta de ${f ? fmtBRFull(f.datas[0]) : '?'} (vence ${fmtBRFull(right.expiry)})`;
+  }
+  if (right.kind === 'ferias') {
+    const a = arr(state.ausencias).find(x => x.id === right.id);
+    return `crédito de férias${a ? ' de ' + getMesNome(a.mesAno).toLowerCase() : ''} (vence ${fmtBRFull(right.expiry)})`;
+  }
+  return `crédito extra (vence ${fmtBRFull(right.expiry)})`;
+}
+// A reposição ainda pode ser cancelada (não aconteceu)?
+function reposicaoCancelavel(repo, td) {
+  return !!repo && !repo.realizada && repo.dataReposicao >= td;
+}
+
 function getLastDayOfMonth(mesAno) {
   const [y,m] = mesAno.split('-').map(Number);
   return dateToStr(new Date(y, m, 0));
@@ -1204,9 +1241,55 @@ function reducer(state, action) {
     case 'CANCEL_FALTA': {
       const falta = state.faltas.find(f => f.id === action.id);
       if (!falta) return state;
+      const td_cf = todayStr();
       // Remove the vaga linked to this falta
       let newVagas = state.vagas.filter(v => v.faltaId !== falta.id);
       let newRepos = state.reposicoes;
+      let newFaltasBase = state.faltas;
+      let newAusenciasCF = state.ausencias;
+      let newCreditosCF = state.creditos;
+      let estatCF = state.estatisticas;
+      let sufixoLog = '';
+      // Falta com reposição do próprio aluno atrelada ("marcada"): a reposição nunca fica apontando
+      // para uma falta que não existe. Com outro direito → passa a consumi-lo (o que vence antes);
+      // sem → 'manter' (vira "sem falta vinculada") ou 'cancelar' (só se ainda não aconteceu).
+      const repoPropria = reposicaoDaFalta(state, falta);
+      if (repoPropria) {
+        const tRepoLbl = getTurmaLabel(state.turmas, repoPropria.turmaReposicaoId);
+        const dRepoLbl = fmtBRFull(repoPropria.dataReposicao);
+        const subst = direitoSubstituto(state, falta, repoPropria, td_cf);
+        let modo = subst ? 'religar' : (action.reposicao === 'cancelar' ? 'cancelar' : 'manter');
+        if (modo === 'cancelar' && !reposicaoCancelavel(repoPropria, td_cf)) modo = 'manter';
+        if (modo === 'religar') {
+          let novaRepo;
+          if (subst.kind === 'falta') {
+            novaRepo = { ...repoPropria, faltaId: subst.id, tipo: 'reposicao' };
+            newFaltasBase = newFaltasBase.map(f => f.id === subst.id ? { ...f, status: 'marcada', reposicaoId: repoPropria.id } : f);
+          } else if (subst.kind === 'ferias') {
+            novaRepo = { ...repoPropria, faltaId: null, ausenciaId: subst.id, tipo: 'reposicao_ferias' };
+            newAusenciasCF = newAusenciasCF.map(a => a.id === subst.id ? { ...a, creditoUsado: true } : a);
+          } else {
+            novaRepo = { ...repoPropria, faltaId: null, creditoId: subst.id, tipo: 'reposicao_credito' };
+            newCreditosCF = arr(newCreditosCF).map(c => c.id === subst.id ? { ...c, usado: true } : c);
+          }
+          newRepos = newRepos.map(r => r.id === repoPropria.id ? novaRepo : r);
+          sufixoLog = ` — reposição de ${dRepoLbl} (${tRepoLbl}) passou a usar ${descreverDireito(state, subst)}`;
+        } else if (modo === 'cancelar') {
+          newRepos = newRepos.filter(r => r.id !== repoPropria.id);
+          // Devolve a vaga que a reposição ocupava (para outros alunos poderem usar)
+          if (repoPropria.vagaConsumedFaltaId && repoPropria.vagaConsumedFaltaId !== falta.id && !newVagas.some(v => v.turmaId === repoPropria.turmaReposicaoId && v.data === repoPropria.dataReposicao && v.faltaId === repoPropria.vagaConsumedFaltaId)) {
+            newVagas = [...newVagas, { id: genId('v'), turmaId: repoPropria.turmaReposicaoId, data: repoPropria.dataReposicao, faltaId: repoPropria.vagaConsumedFaltaId }];
+          }
+          if (repoPropria.vagaConsumedAusenciaId && !newVagas.some(v => v.ausenciaId === repoPropria.vagaConsumedAusenciaId && v.turmaId === repoPropria.turmaReposicaoId && v.data === repoPropria.dataReposicao)) {
+            newVagas = [...newVagas, { id: genId('vf'), turmaId: repoPropria.turmaReposicaoId, data: repoPropria.dataReposicao, tipo: 'ferias', ausenciaId: repoPropria.vagaConsumedAusenciaId }];
+          }
+          estatCF = { ...(estatCF || {}), reposCanceladas: [...arr((estatCF || {}).reposCanceladas), { alunoNome: repoPropria.alunoNome, turmaId: repoPropria.turmaOrigemId, turmaReposicaoId: repoPropria.turmaReposicaoId, dataReposicao: repoPropria.dataReposicao, semCredito: false, ts: new Date().toISOString() }] };
+          sufixoLog = ` — reposição de ${dRepoLbl} (${tRepoLbl}) também cancelada`;
+        } else {
+          newRepos = newRepos.map(r => r.id === repoPropria.id ? { ...r, faltaId: null, semFaltaVinculada: true, observacao: 'Reposição sem falta vinculada — verificar' } : r);
+          sufixoLog = ` — reposição de ${dRepoLbl} (${tRepoLbl}) ficou sem falta vinculada`;
+        }
+      }
       // If another student's reposição had consumed this falta's vaga, reassign it to another available vaga
       const repoVinc = state.reposicoes.find(r => r.vagaConsumedFaltaId === falta.id);
       if (repoVinc) {
@@ -1225,12 +1308,16 @@ function reducer(state, action) {
           newRepos = newRepos.map(r => r.id === repoVinc.id ? { ...r, vagaConsumedFaltaId: null } : r);
         }
       }
-      const newFaltasCF = state.faltas.filter(f => f.id !== falta.id);
-      const td_cf = todayStr();
-      const vagasComExtrasCF = computeVagasExtras(state.turmas, newFaltasCF, newRepos, newVagas, td_cf, state.ausencias);
-      next = { ...state, faltas: newFaltasCF, vagas: vagasComExtrasCF, reposicoes: newRepos };
+      const newFaltasCF = newFaltasBase.filter(f => f.id !== falta.id);
+      const vagasComExtrasCF = computeVagasExtras(state.turmas, newFaltasCF, newRepos, newVagas, td_cf, newAusenciasCF);
+      next = { ...state, faltas: newFaltasCF, vagas: vagasComExtrasCF, reposicoes: newRepos, ausencias: newAusenciasCF, creditos: newCreditosCF, estatisticas: estatCF };
+      // Falta de dia que já passou (o aluno veio): ajusta o resumo congelado daquele dia
+      {
+        const resumosCF = ajustarResumoCongelado(state.resumosDiarios, falta.datas[0], falta.turmaId, t => resumoSemFalta(t, falta.alunoNome));
+        if (resumosCF !== state.resumosDiarios) next.resumosDiarios = resumosCF;
+      }
       const tLbl = getTurmaLabel(state.turmas, falta.turmaId);
-      next.log = addLog(state.log, action.professor, `Cancelou falta de ${falta.alunoNome} (${tLbl}) — ${fmtBRFull(falta.datas[0])}`, action.origem);
+      next.log = addLog(state.log, action.professor, `Cancelou falta de ${falta.alunoNome} (${tLbl}) — ${fmtBRFull(falta.datas[0])}${sufixoLog}`, action.origem);
       break;
     }
 
@@ -3271,64 +3358,90 @@ function TabAusenciaProgramada({ state, dispatch }) {
 }
 
 function TabCancelarFalta({ state, dispatch }) {
+  const [modo, setModo] = useState('proximas'); // 'proximas' | 'antigas' (data já passou)
   const [turmaId, setTurmaId] = useState('');
   const [alunoNome, setAlunoNome] = useState('');
   const [faltaId, setFaltaId] = useState('');
+  const [escolhaRepo, setEscolhaRepo] = useState(''); // sem outro crédito: 'manter' | 'cancelar' (obrigatório)
   const [confirm, setConfirm] = useState(false);
   const [success, setSuccess] = useState('');
   const td = todayStr();
+  const antigas = modo === 'antigas';
 
-  const faltasFuturas = useMemo(() =>
-    state.faltas.filter(f => f.status === 'pendente' && f.datas[0] >= td),
-    [state.faltas, td]);
+  // Faltas ativas (a marcar ou já com reposição). Próximas: hoje em diante; antigas: data já passou.
+  const faltasLista = useMemo(() =>
+    state.faltas.filter(f => (f.status === 'pendente' || f.status === 'marcada') &&
+      (antigas ? f.datas[0] < td : f.datas[0] >= td)),
+    [state.faltas, td, antigas]);
 
   const turmas = useMemo(() => {
-    const ids = new Set(faltasFuturas.map(f => f.turmaId));
+    const ids = new Set(faltasLista.map(f => f.turmaId));
     return sortTurmas(state.turmas.filter(t => ids.has(t.id)));
-  }, [faltasFuturas, state.turmas]);
+  }, [faltasLista, state.turmas]);
 
   const alunos = useMemo(() => {
     if (!turmaId) return [];
-    const nomes = [...new Set(faltasFuturas.filter(f => f.turmaId === turmaId).map(f => f.alunoNome))].sort();
+    const nomes = [...new Set(faltasLista.filter(f => f.turmaId === turmaId).map(f => f.alunoNome))].sort();
     return nomes;
-  }, [turmaId, faltasFuturas]);
+  }, [turmaId, faltasLista]);
 
   const faltas = useMemo(() => {
     if (!turmaId || !alunoNome) return [];
-    return faltasFuturas.filter(f => f.turmaId === turmaId && f.alunoNome === alunoNome)
-      .sort((a,b) => a.datas[0].localeCompare(b.datas[0]));
-  }, [turmaId, alunoNome, faltasFuturas]);
+    return faltasLista.filter(f => f.turmaId === turmaId && f.alunoNome === alunoNome)
+      .sort((a,b) => antigas ? b.datas[0].localeCompare(a.datas[0]) : a.datas[0].localeCompare(b.datas[0]));
+  }, [turmaId, alunoNome, faltasLista, antigas]);
 
   const falta = faltas.find(f => f.id === faltaId);
-  const repoVinc = falta ? state.reposicoes.find(r => r.vagaConsumedFaltaId === falta.id) : null;
+  // Reposição do PRÓPRIO aluno atrelada a esta falta
+  const repoPropria = falta ? reposicaoDaFalta(state, falta) : null;
+  const substituto = repoPropria ? direitoSubstituto(state, falta, repoPropria, td) : null;
+  const podeCancelarRepo = reposicaoCancelavel(repoPropria, td);
+  const precisaEscolher = !!repoPropria && !substituto && podeCancelarRepo;
+  // Reposição de OUTRO aluno que ocupou a vaga liberada por esta falta (só importa para aula futura)
+  const repoVinc = falta && !antigas ? state.reposicoes.find(r => r.vagaConsumedFaltaId === falta.id && r.id !== repoPropria?.id) : null;
   const outraVaga = repoVinc ? state.vagas.find(v =>
     v.turmaId === repoVinc.turmaReposicaoId && v.data === repoVinc.dataReposicao && v.faltaId !== falta.id
   ) : null;
+  const resumoAjusta = !!falta && falta.datas[0] < td && !!(state.resumosDiarios || {})[falta.datas[0]];
+  const repoLbl = repoPropria ? `${fmtBRFull(repoPropria.dataReposicao)} (${getTurmaLabel(state.turmas, repoPropria.turmaReposicaoId)})` : '';
+
+  const limparSelecao = () => { setTurmaId(''); setAlunoNome(''); setFaltaId(''); setEscolhaRepo(''); };
 
   const handleCancel = () => {
-    dispatch({ type: 'CANCEL_FALTA', id: faltaId });
-    setSuccess(`Falta de ${alunoNome} em ${fmtBRFull(falta.datas[0])} cancelada.`);
-    setTurmaId(''); setAlunoNome(''); setFaltaId(''); setConfirm(false);
+    const acaoRepo = !repoPropria ? undefined : substituto ? 'religar' : (precisaEscolher ? escolhaRepo : 'manter');
+    dispatch({ type: 'CANCEL_FALTA', id: faltaId, reposicao: acaoRepo });
+    setSuccess(`Falta de ${alunoNome} (${getTurmaLabel(state.turmas, falta.turmaId)}) em ${fmtBRFull(falta.datas[0])} cancelada.`);
+    limparSelecao(); setConfirm(false);
     setTimeout(() => setSuccess(''), 4000);
   };
 
   return (
     <div className="space-y-4">
-      <h3 className="font-semibold text-gray-700">Cancelar Falta</h3>
+      <div className="flex items-center justify-between">
+        <h3 className="font-semibold text-gray-700">{antigas ? 'Cancelar Falta antiga' : 'Cancelar Falta'}</h3>
+        <button onClick={() => { setModo(antigas ? 'proximas' : 'antigas'); limparSelecao(); }}
+          className="text-xs text-gray-400 hover:text-gray-600 underline underline-offset-2">
+          {antigas ? '← próximas' : 'antigas'}
+        </button>
+      </div>
+      {antigas && (
+        <p className="text-xs text-gray-500 -mt-2">Faltas que já passaram e ainda estão ativas (ex.: o aluno avisou que ia faltar, mas veio).</p>
+      )}
 
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-1">Turma</label>
-        <select value={turmaId} onChange={e => { setTurmaId(e.target.value); setAlunoNome(''); setFaltaId(''); }}
+        <select value={turmaId} onChange={e => { setTurmaId(e.target.value); setAlunoNome(''); setFaltaId(''); setEscolhaRepo(''); }}
           className="w-full border border-gray-300 rounded-lg px-3 py-2">
           <option value="">— Selecione —</option>
           {turmas.map(t => <option key={t.id} value={t.id}>{getTurmaLabel(state.turmas, t.id)}</option>)}
         </select>
+        {turmas.length === 0 && <p className="text-gray-400 text-sm mt-1">{antigas ? 'Nenhuma falta antiga ativa.' : 'Nenhuma falta futura registrada.'}</p>}
       </div>
 
       {turmaId && (
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">Aluno</label>
-          <select value={alunoNome} onChange={e => { setAlunoNome(e.target.value); setFaltaId(''); }}
+          <select value={alunoNome} onChange={e => { setAlunoNome(e.target.value); setFaltaId(''); setEscolhaRepo(''); }}
             className="w-full border border-gray-300 rounded-lg px-3 py-2">
             <option value="">— Selecione —</option>
             {alunos.map(a => <option key={a} value={a}>{a}</option>)}
@@ -3339,10 +3452,13 @@ function TabCancelarFalta({ state, dispatch }) {
       {alunoNome && (
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">Falta</label>
-          <select value={faltaId} onChange={e => setFaltaId(e.target.value)}
+          <select value={faltaId} onChange={e => { setFaltaId(e.target.value); setEscolhaRepo(''); }}
             className="w-full border border-gray-300 rounded-lg px-3 py-2">
             <option value="">— Selecione —</option>
-            {faltas.map(f => <option key={f.id} value={f.id}>{fmtBRFull(f.datas[0])}</option>)}
+            {faltas.map(f => {
+              const r = reposicaoDaFalta(state, f);
+              return <option key={f.id} value={f.id}>{fmtBRFull(f.datas[0])}{f.semAntecedencia ? ' (sem antecedência)' : ''}{r ? ` — com reposição em ${fmtBR(r.dataReposicao)}` : ''}</option>;
+            })}
           </select>
         </div>
       )}
@@ -3359,6 +3475,37 @@ function TabCancelarFalta({ state, dispatch }) {
                 : `A reposição de ${repoVinc.alunoNome} em ${fmtBRFull(repoVinc.dataReposicao)} ficará sem vaga vinculada.`}
             </div>
           )}
+          {resumoAjusta && (
+            <div className="mt-1 text-xs text-gray-500">O Resumo do Dia de {fmtBRFull(falta.datas[0])} será ajustado: {falta.alunoNome} passa para "Presentes".</div>
+          )}
+        </div>
+      )}
+
+      {/* Reposição atrelada a esta falta */}
+      {falta && repoPropria && substituto && (
+        <div className="bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 text-sm text-blue-800">
+          {falta.alunoNome} tem uma reposição marcada com esta falta: <strong>{repoLbl}</strong>.
+          A reposição vai passar a consumir: <strong>{descreverDireito(state, substituto)}</strong>.
+        </div>
+      )}
+      {falta && repoPropria && !substituto && (
+        <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-sm text-amber-800 space-y-2">
+          <div>
+            {falta.alunoNome} tem uma reposição marcada com esta falta: <strong>{repoLbl}</strong>, e não tem outra falta ou crédito para ela consumir.
+            {podeCancelarRepo ? ' Sem a falta, a reposição fica órfã (sem falta vinculada). O que fazer com ela?' : ' A reposição já aconteceu e vai ficar sem falta vinculada.'}
+          </div>
+          {podeCancelarRepo && (
+            <div className="space-y-1">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input type="radio" name="escolhaRepo" checked={escolhaRepo === 'manter'} onChange={() => setEscolhaRepo('manter')} />
+                <span>Manter a reposição (sem falta vinculada)</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input type="radio" name="escolhaRepo" checked={escolhaRepo === 'cancelar'} onChange={() => setEscolhaRepo('cancelar')} />
+                <span>Cancelar a reposição também</span>
+              </label>
+            </div>
+          )}
         </div>
       )}
 
@@ -3366,7 +3513,7 @@ function TabCancelarFalta({ state, dispatch }) {
 
       <button
         onClick={() => setConfirm(true)}
-        disabled={!faltaId}
+        disabled={!faltaId || (precisaEscolher && !escolhaRepo)}
         className="w-full py-2.5 bg-red-600 text-white rounded-lg font-medium hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed"
       >
         Cancelar Falta
@@ -3375,7 +3522,10 @@ function TabCancelarFalta({ state, dispatch }) {
       {confirm && falta && (
         <ConfirmModal
           title="Cancelar falta?" danger
-          message={`Cancelar a falta de ${falta.alunoNome} em ${fmtBRFull(falta.datas[0])}?`}
+          message={`Cancelar a falta de ${falta.alunoNome} (${getTurmaLabel(state.turmas, falta.turmaId)}) em ${fmtBRFull(falta.datas[0])}?` +
+            (!repoPropria ? '' : substituto ? ` A reposição de ${repoLbl} passa a consumir ${descreverDireito(state, substituto)}.`
+              : (precisaEscolher && escolhaRepo === 'cancelar') ? ` A reposição de ${repoLbl} também será cancelada.`
+              : ` A reposição de ${repoLbl} fica sem falta vinculada.`)}
           onConfirm={handleCancel}
           onCancel={() => setConfirm(false)}
           confirmLabel="Cancelar falta"
@@ -5193,6 +5343,14 @@ function resumoComFalta(t, nome) {
   const estava = presentes.includes(nome);
   return { ...t, presentes: presentes.filter(n => n !== nome), faltaram: [...faltaram, nome],
     esperados: Math.max(0, (t.esperados || 0) - (estava ? 1 : 0)) };
+}
+// Falta cancelada num dia passado (o aluno veio): sai de "Faltam", volta para "Presentes"
+function resumoSemFalta(t, nome) {
+  const presentes = arr(t.presentes), faltaram = arr(t.faltaram);
+  if (t.cancelada || !faltaram.includes(nome)) return t;
+  return { ...t, faltaram: faltaram.filter(n => n !== nome),
+    presentes: presentes.includes(nome) ? presentes : [...presentes, nome],
+    esperados: (t.esperados || 0) + (presentes.includes(nome) ? 0 : 1) };
 }
 // Reposição retroativa: entra em "Repondo" da turma de destino (+1 esperado se veio de outra turma)
 function resumoComReposicao(t, nome, origemTurmaId) {
